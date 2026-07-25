@@ -7,8 +7,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600;700;800;900&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
 <script>
-/* Lock the page synchronously before anything renders, so protected
-   content never flashes on screen while the gate is deciding. */
+/* Lock the page synchronously before render, so protected content never
+   flashes while the gate decides. Reads a 30-day token from localStorage. */
 (function(){
   var KEY='mb_synoptic_gate';
   try{
@@ -19,9 +19,7 @@
       else { localStorage.removeItem(KEY); }
     }
   }catch(e){}
-  if(!window.__mbAuthed){
-    document.documentElement.className += ' locking';
-  }
+  if(!window.__mbAuthed){ document.documentElement.className += ' locking'; }
 })();
 </script>
 <style>
@@ -69,7 +67,7 @@
   #viewport.grabbing{cursor:grabbing;}
   #stage{position:absolute;top:0;left:0;transform-origin:0 0;will-change:transform;}
   .canvas{position:relative;padding:120px 70px 90px;width:max-content;}
-  #wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;}
+  #wires{position:absolute;top:0;left:0;pointer-events:none;overflow:visible;}
   #wires path{fill:none;stroke-linecap:round;}
   .wire{stroke:var(--brace);stroke-width:1.8;opacity:.85;}
   .wire.root{stroke:var(--royal);stroke-width:2.6;opacity:.95;}
@@ -226,8 +224,7 @@
   #gate.hidden{display:none;}
   .gate-card{width:min(440px,100%);background:#141B2E;
     border:1px solid rgba(255,255,255,.06);border-radius:22px;padding:44px 44px 40px;text-align:center;
-    box-shadow:0 40px 90px rgba(0,0,0,.55);
-    animation:gatein .4s cubic-bezier(.2,.7,.3,1);}
+    box-shadow:0 40px 90px rgba(0,0,0,.55);animation:gatein .4s cubic-bezier(.2,.7,.3,1);}
   @keyframes gatein{from{opacity:0;transform:translateY(14px) scale(.98);}to{opacity:1;transform:none;}}
   .gate-logo{margin-bottom:34px;display:flex;justify-content:center;}
   .gate-logo img{height:62px;width:auto;display:block;}
@@ -257,7 +254,6 @@
   html.locking, html.locking body{overflow:hidden;}
   html.locking .topbar, html.locking #viewport, html.locking .ctrl, html.locking .hint,
   html.locking .progress, html.locking .skip, html.locking .replay{visibility:hidden;}
-  /* if already authed, never show the gate */
   html:not(.locking) #gate{display:none;}
 </style>
 </head>
@@ -477,12 +473,27 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){lb.classList.remove
 const wires=document.getElementById('wires'), canvas=document.querySelector('.canvas'),
       rootCard=document.getElementById('rootCard');
 function drawWires(){
-  const cb=canvas.getBoundingClientRect(), rb=rootCard.getBoundingClientRect();
-  const sx=rb.left-cb.left+rb.width/2, sy=rb.bottom-cb.top;
+  // Measure in the canvas's own untransformed layout space (offset chain),
+  // NOT getBoundingClientRect(), which is affected by the #stage transform.
+  // This keeps the wires locked to the nodes at any zoom level or screen size.
+  function offsetIn(el, root){
+    let x=0,y=0,n=el;
+    while(n && n!==root){ x+=n.offsetLeft; y+=n.offsetTop; n=n.offsetParent; }
+    return {x,y,w:el.offsetWidth,h:el.offsetHeight};
+  }
+  const cw=canvas.offsetWidth, ch=canvas.offsetHeight;
+  // lock the SVG's coordinate system to the canvas's pixel box
+  wires.setAttribute('viewBox', `0 0 ${cw} ${ch}`);
+  wires.setAttribute('preserveAspectRatio','none');
+  wires.style.width=cw+'px';
+  wires.style.height=ch+'px';
+
+  const rb=offsetIn(rootCard, canvas);
+  const sx=rb.x+rb.w/2, sy=rb.y+rb.h;
   let p='';
   colEls.forEach(col=>{
-    const bt=col.querySelector('.branch-btn').getBoundingClientRect();
-    const ex=bt.left-cb.left+bt.width/2, ey=bt.top-cb.top;
+    const b=offsetIn(col.querySelector('.branch-btn'), canvas);
+    const ex=b.x+b.w/2, ey=b.y;
     const midY=sy+(ey-sy)*0.5;
     p+=`<path class="wire" d="M${sx},${sy} C${sx},${midY} ${ex},${midY} ${ex},${ey}"/>`;
   });
@@ -503,6 +514,13 @@ function fit(){
 }
 setTimeout(()=>{drawWires();fit();},90);
 window.addEventListener('resize',()=>{drawWires();fit();});
+window.addEventListener('load',()=>{drawWires();fit();});
+// re-lock the wires once web fonts finish loading (text reflow shifts the cards)
+if(document.fonts && document.fonts.ready){
+  document.fonts.ready.then(()=>{drawWires();fit();});
+}
+// and after a couple of animation frames, once layout has fully settled
+requestAnimationFrame(()=>requestAnimationFrame(()=>{drawWires();fit();}));
 document.getElementById('zin').onclick=()=>{scale+=.15;apply();};
 document.getElementById('zout').onclick=()=>{scale-=.15;apply();};
 document.getElementById('rst').onclick=fit;
@@ -517,7 +535,6 @@ vp.addEventListener('pointerdown',e=>{
 vp.addEventListener('pointermove',e=>{if(!drag)return;tx=e.clientX-dx;ty=e.clientY-dy;apply();});
 ['pointerup','pointercancel'].forEach(ev=>vp.addEventListener(ev,()=>{drag=false;vp.classList.remove('grabbing');}));
 </script>
-
 <script>
 /* ===== PASSWORD GATE controller ===== */
 (function(){
@@ -530,38 +547,35 @@ vp.addEventListener('pointermove',e=>{if(!drag)return;tx=e.clientX-dx;ty=e.clien
   var form=document.getElementById('gateForm');
   var pw=document.getElementById('gatePw');
   var err=document.getElementById('gateErr');
-  var eye=document.getElementById('gateEye');
   var remember=document.getElementById('gateRemember');
   var card=gate?gate.querySelector('.gate-card'):null;
 
   function unlock(){
     document.documentElement.classList.remove('locking');
     if(gate) gate.classList.add('hidden');
-    // nudge the layout code to (re)fit now that the page is visible
+    // the wires can't measure while the page is hidden — redraw now that it's visible
     try{ if(typeof drawWires==='function') drawWires(); }catch(e){}
     try{ if(typeof fit==='function') fit(); }catch(e){}
     window.dispatchEvent(new Event('resize'));
+    if(document.fonts && document.fonts.ready){
+      document.fonts.ready.then(function(){ try{drawWires();fit();}catch(e){} });
+    }
   }
 
-  // Already authenticated from a previous visit?
   if(window.__mbAuthed){ unlock(); return; }
 
-  // SHA-256 helper (Web Crypto)
   async function sha256(str){
     var buf=await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
     return [...new Uint8Array(buf)].map(function(b){return b.toString(16).padStart(2,'0');}).join('');
   }
-
   function fail(msg){
     err.textContent=msg||'Incorrect password. Please try again.';
     if(card){ card.classList.remove('gate-shake'); void card.offsetWidth; card.classList.add('gate-shake'); }
     pw.value=''; pw.focus();
   }
-
   if(form){
     form.addEventListener('submit', async function(e){
-      e.preventDefault();
-      err.textContent='';
+      e.preventDefault(); err.textContent='';
       var val=pw.value;
       if(!val){ fail('Please enter the password.'); return; }
       var h;
@@ -572,21 +586,9 @@ vp.addEventListener('pointermove',e=>{if(!drag)return;tx=e.clientX-dx;ty=e.clien
           try{ localStorage.setItem(KEY, JSON.stringify({exp: Date.now()+DAYS*864e5})); }catch(ex){}
         }
         unlock();
-      } else {
-        fail();
-      }
+      } else { fail(); }
     });
   }
-
-  if(eye){
-    eye.addEventListener('click', function(){
-      var showing = pw.type==='text';
-      pw.type = showing ? 'password' : 'text';
-      eye.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
-    });
-  }
-
-  // focus the field on load
   window.addEventListener('load', function(){ if(pw) pw.focus(); });
 })();
 </script>
